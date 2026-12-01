@@ -88,9 +88,9 @@ const i18n = {
     timeLeft: (h, m) => `残り${h}時間${m}分`,
     timeLeftMin: (m) => `残り${m}分`,
     ended: '終了処理中…',
-    bidPrompt: (min) => `入札額を入力してください（${min}UP以上）`,
+    bidPrompt: (min) => `入札額を入力してください（${min}UP以上・5UP単位）`,
     bidTooLow: (min) => `入札額は${min}UP以上にしてください。`,
-    bidInvalid: '入札額は整数で入力してください。',
+    bidInvalid: '入札額は5UP単位で入力してください。',
     bidNoPoints: 'UPが足りません。',
     bidOwn: '自分の出品には入札できません。',
     loginRequired: '入札にはアカウント登録（無料）が必要です。登録・ログインしてから利用してください。',
@@ -154,9 +154,9 @@ const i18n = {
     timeLeft: (h, m) => `${h}h ${m}m left`,
     timeLeftMin: (m) => `${m}m left`,
     ended: 'Settling…',
-    bidPrompt: (min) => `Enter your bid (${min}UP or more)`,
+    bidPrompt: (min) => `Enter your bid (${min}UP or more, in steps of 5UP)`,
     bidTooLow: (min) => `Your bid must be at least ${min}UP.`,
-    bidInvalid: 'Please enter a whole number.',
+    bidInvalid: 'Bids must be in steps of 5UP.',
     bidNoPoints: 'Not enough UP.',
     bidOwn: "You can't bid on your own listing.",
     loginRequired: 'Bidding requires a free account. Please register and log in first.',
@@ -467,7 +467,7 @@ async function settleListing(listingId) {
 async function placeBid(listing, amount) {
   const myUserId = getUserId();
   if (listing.sellerId === myUserId) { showToast(s().bidOwn, true); return; }
-  if (!Number.isInteger(amount)) { showToast(s().bidInvalid, true); return; }
+  if (!Number.isInteger(amount) || amount % BID_STEP !== 0) { showToast(s().bidInvalid, true); return; }
 
   const listingRef = doc(db, 'ukoMarketListings', listing.id);
   const myRef = doc(db, 'omikujiUsers', myUserId);
@@ -479,7 +479,7 @@ async function placeBid(listing, amount) {
       const d = listingSnap.data();
       if (d.status !== 'active' || (d.endsAt && d.endsAt.toMillis() <= Date.now())) throw new Error('ENDED');
 
-      const minBid = d.currentBid > 0 ? d.currentBid + 1 : d.startPrice;
+      const minBid = minBidOf(d);
       if (amount < minBid) throw new Error('TOO_LOW');
 
       const mySnap = await tx.get(myRef);
@@ -519,7 +519,7 @@ async function placeBid(listing, amount) {
     console.error('[auction] bid failed', e);
     const map = {
       ENDED: s().bidEnded,
-      TOO_LOW: s().bidTooLow(listing.currentBid > 0 ? listing.currentBid + 1 : listing.startPrice),
+      TOO_LOW: s().bidTooLow(minBidOf(listing)),
       NO_POINTS: s().bidNoPoints,
     };
     showToast(map[e.message] || s().bidFailed, true);
@@ -527,11 +527,19 @@ async function placeBid(listing, amount) {
 }
 
 // ===== 入札額入力ポップ =====
+// 入札は5UP単位(2026-12-02、それまでは1UP単位)。次に出せる最低額は「今の額より上の、いちばん近い5の倍数」。
+// 1UP単位だった頃の出品(今の額が26UPなど)でも、30UPから入札できる。ルール(firestore.rules)でも5の倍数を確かめる
+const BID_STEP = 5;
+function minBidOf(d) {
+  if (d.currentBid > 0) return (Math.floor(d.currentBid / BID_STEP) + 1) * BID_STEP;
+  return Math.ceil(d.startPrice / BID_STEP) * BID_STEP;
+}
+
 let bidTargetListing = null;
 
 function openBidModal(listing) {
   bidTargetListing = listing;
-  const minBid = listing.currentBid > 0 ? listing.currentBid + 1 : listing.startPrice;
+  const minBid = minBidOf(listing);
   const nameEl = document.getElementById('auction-bid-name');
   const promptEl = document.getElementById('auction-bid-prompt');
   const input = document.getElementById('auction-bid-input');
